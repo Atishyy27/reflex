@@ -1,0 +1,51 @@
+name: check
+on: { push: { branches: ['ci/proxy-copy-run3'] } }
+permissions: { contents: read }
+defaults: { run: { shell: bash } }
+env: { SHA: dbfb0fbb2543bb8c151379ec4362a78e84b92b53, REFLEX_BENCH_UNCHANGED: '1', PYTHONUNBUFFERED: 1 }
+jobs:
+  before-after:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - { uses: actions/checkout@v4, with: { repository: Atishyy27/reflex, ref: dbfb0fbb2543bb8c151379ec4362a78e84b92b53, fetch-depth: 0 } }
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install 3.12 && uv sync -q --python 3.12
+      - name: new tests fail on main, pass here
+        run: |
+          T=tests/units/reflex_base/state/test_proxy.py
+          git checkout -q d8545d95338eeb403fa51ef8288115fa0a939342 -- packages/reflex-base/src
+          b=0; uv run pytest -q $T > /tmp/a.log 2>&1 || b=$?; echo "RESULT main exit=$b | $(tail -1 /tmp/a.log)"; grep -E '^FAILED' /tmp/a.log || true
+          git checkout -q HEAD -- packages/reflex-base/src
+          a=0; uv run pytest -q $T > /tmp/b.log 2>&1 || a=$?; echo "RESULT fix exit=$a | $(tail -1 /tmp/b.log)"; [ $a = 0 ] || tail -40 /tmp/b.log
+          test $b -ne 0 && test $a -eq 0
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - { uses: actions/checkout@v4, with: { repository: Atishyy27/reflex, ref: dbfb0fbb2543bb8c151379ec4362a78e84b92b53, fetch-depth: 0 } }
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install 3.12 && uv sync -q --python 3.12
+      - { name: ruff format, run: uv run ruff format --check . }
+      - { name: ruff check, if: always(), run: uv run ruff check . }
+      - { name: codespell, if: always(), run: 'uv run codespell packages/reflex-base/src/reflex_base/state tests/units/reflex_base/state' }
+      - { name: pyright, if: always(), run: 'uv run pyright 2>&1 | tail -20' }
+      - { name: stubs unchanged, if: always(), run: 'uv run python scripts/make_pyi.py > /tmp/pyi.log 2>&1 || tail -20 /tmp/pyi.log; git diff --exit-code --stat' }
+  tests:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, py: '3.11', suite: default }
+          - { os: ubuntu-latest, py: '3.14', suite: default }
+          - { os: ubuntu-latest, py: '3.12', suite: no-db }
+          - { os: windows-latest, py: '3.12', suite: default }
+    steps:
+      - { uses: actions/checkout@v4, with: { repository: Atishyy27/reflex, ref: dbfb0fbb2543bb8c151379ec4362a78e84b92b53, fetch-depth: 0 } }
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install ${{ matrix.py }} && uv sync -q --python ${{ matrix.py }}
+      - { if: matrix.suite == 'no-db', run: uv pip uninstall pydantic alembic sqlalchemy sqlmodel }
+      - { if: matrix.suite == 'main', name: same suite on main for comparison, run: git checkout -q HEAD~1 }
+      - run: uv run --no-sync pytest tests/units --numprocesses logical -q 2>&1 | tail -25
